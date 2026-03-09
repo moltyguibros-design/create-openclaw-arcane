@@ -135,10 +135,25 @@ function detect() {
     }
   } catch {}
 
-  // NATS
+  // NATS — check localhost (Ubuntu) and remote via OPENCLAW_NATS env (macOS)
   if (status.tailscaleIp) {
     const natsCheck = runSilent('curl -s --max-time 2 http://localhost:4222/ 2>/dev/null');
     status.nats = natsCheck !== null && natsCheck.includes('server_name');
+    // If not local, try reading OPENCLAW_NATS from env file
+    if (!status.nats) {
+      try {
+        const envFile = path.join(OPENCLAW_ROOT, 'openclaw.env');
+        if (fs.existsSync(envFile)) {
+          const envContent = fs.readFileSync(envFile, 'utf8');
+          const match = envContent.match(/OPENCLAW_NATS=nats:\/\/([^:\s]+):(\d+)/);
+          if (match) {
+            const remoteCheck = runSilent(`curl -s --max-time 2 http://${match[1]}:${match[2]}/ 2>/dev/null`);
+            status.nats = remoteCheck !== null && remoteCheck.includes('server_name');
+            if (status.nats) status.natsHost = match[1];
+          }
+        }
+      } catch {}
+    }
   }
 
   return status;
@@ -168,7 +183,7 @@ function printStatus(s) {
   } else if (!s.tailscaleIp) {
     warn('Tailscale installed but not connected');
   } else if (s.meshInstalled) {
-    ok(`Installed — Tailscale ${s.tailscaleIp}, NATS ${s.nats ? 'running' : 'not running'}`);
+    ok(`Installed — Tailscale ${s.tailscaleIp}, NATS ${s.nats ? (s.natsHost ? 'remote ' + s.natsHost : 'running') : 'not detected'}`);
   } else {
     info(`Tailscale connected (${s.tailscaleIp}) but mesh not deployed`);
   }
@@ -184,16 +199,27 @@ async function installNode(flags) {
   const repoDir = path.join(os.tmpdir(), 'openclaw-node-install');
   const repoUrl = 'https://github.com/moltyguibros-design/openclaw-node.git';
 
-  if (fs.existsSync(repoDir)) {
-    info('Updating existing clone...');
-    run(`git -C "${repoDir}" pull --ff-only`, { canFail: true });
-  } else {
-    info('Cloning openclaw-node...');
-    run(`git clone --depth 1 "${repoUrl}" "${repoDir}"`);
+  try {
+    if (fs.existsSync(path.join(repoDir, '.git'))) {
+      info('Updating existing clone...');
+      run(`git -C "${repoDir}" pull --ff-only`, { canFail: true });
+    } else {
+      // Clean up any partial clone from a previous failed run
+      if (fs.existsSync(repoDir)) {
+        fs.rmSync(repoDir, { recursive: true, force: true });
+      }
+      info('Cloning openclaw-node...');
+      run(`git clone --depth 1 "${repoUrl}" "${repoDir}"`);
+    }
+  } catch (err) {
+    fail('Could not clone openclaw-node repository.');
+    fail('Check your internet connection and try again.');
+    fail(`Details: ${err.message}`);
+    process.exit(1);
   }
 
   // Run install.sh
-  const installFlags = [];
+  const installFlags = ['--skip-mesh'];  // meta-installer handles mesh separately
   if (flags.dryRun) installFlags.push('--dry-run');
   if (flags.update) installFlags.push('--update');
 
@@ -205,7 +231,7 @@ async function installGateway(flags) {
   step('Layer 2: openclaw (gateway)');
 
   if (flags.dryRun) {
-    info('[dry-run] Would run: npm install -g openclaw');
+    info(`[dry-run] Would run: ${process.platform === 'linux' ? 'sudo ' : ''}npm install -g openclaw`);
     return;
   }
 
@@ -216,7 +242,9 @@ async function installGateway(flags) {
   }
 
   info('Installing openclaw gateway globally...');
-  run('npm install -g openclaw');
+  // Linux typically needs sudo for npm -g; macOS with Homebrew node doesn't
+  const npmGlobal = process.platform === 'linux' ? 'sudo npm install -g openclaw' : 'npm install -g openclaw';
+  run(npmGlobal);
 
   // Check if gateway launchd/systemd service exists
   if (s.os === 'macos') {

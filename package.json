@@ -5,6 +5,10 @@
   "bin": {
     "create-openclaw-arcane": "bin/index.js"
   },
+  "files": [
+    "bin/",
+    "README.md"
+  ],
   "keywords": [
     "openclaw",
     "arcane",
