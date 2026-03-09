@@ -1,0 +1,25 @@
+{
+  "name": "create-openclaw-arcane",
+  "version": "1.0.0",
+  "description": "One-command installer for the full OpenClaw Arcane ecosystem — node, gateway, and mesh",
+  "bin": {
+    "create-openclaw-arcane": "bin/index.js"
+  },
+  "keywords": [
+    "openclaw",
+    "arcane",
+    "ai-agent",
+    "installer",
+    "mesh",
+    "gateway"
+  ],
+  "author": "moltyguibros-design",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/moltyguibros-design/create-openclaw-arcane.git"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
