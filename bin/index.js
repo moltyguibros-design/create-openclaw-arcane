@@ -147,9 +147,12 @@ function detect() {
           const envContent = fs.readFileSync(envFile, 'utf8');
           const match = envContent.match(/OPENCLAW_NATS=nats:\/\/([^:\s]+):(\d+)/);
           if (match) {
-            const remoteCheck = runSilent(`curl -s --max-time 2 http://${match[1]}:${match[2]}/ 2>/dev/null`);
-            status.nats = remoteCheck !== null && remoteCheck.includes('server_name');
-            if (status.nats) status.natsHost = match[1];
+            try {
+              const res = spawnSync('curl', ['-s', '--max-time', '2', `http://${match[1]}:${match[2]}/`], { stdio: 'pipe', timeout: 5000 });
+              const remoteCheck = res.status === 0 ? res.stdout.toString().trim() : null;
+              status.nats = remoteCheck !== null && remoteCheck.includes('server_name');
+              if (status.nats) status.natsHost = match[1];
+            } catch {}
           }
         }
       } catch {}
@@ -195,35 +198,11 @@ async function installNode(flags) {
   step('Layer 1: openclaw-node');
   info('Deploying identity, skills, souls, daemon, Mission Control...');
 
-  // Clone or update the repo
-  const repoDir = path.join(os.tmpdir(), 'openclaw-node-install');
-  const repoUrl = 'https://github.com/moltyguibros-design/openclaw-node.git';
-
-  try {
-    if (fs.existsSync(path.join(repoDir, '.git'))) {
-      info('Updating existing clone...');
-      run(`git -C "${repoDir}" pull --ff-only`, { canFail: true });
-    } else {
-      // Clean up any partial clone from a previous failed run
-      if (fs.existsSync(repoDir)) {
-        fs.rmSync(repoDir, { recursive: true, force: true });
-      }
-      info('Cloning openclaw-node...');
-      run(`git clone --depth 1 "${repoUrl}" "${repoDir}"`);
-    }
-  } catch (err) {
-    fail('Could not clone openclaw-node repository.');
-    fail('Check your internet connection and try again.');
-    fail(`Details: ${err.message}`);
-    process.exit(1);
-  }
-
-  // Run install.sh
   const installFlags = ['--skip-mesh'];  // meta-installer handles mesh separately
   if (flags.dryRun) installFlags.push('--dry-run');
   if (flags.update) installFlags.push('--update');
 
-  run(`bash "${path.join(repoDir, 'install.sh')}" ${installFlags.join(' ')}`);
+  run(`npx openclaw-node-harness ${installFlags.join(' ')}`);
   ok('openclaw-node installed');
 }
 
@@ -231,7 +210,7 @@ async function installGateway(flags) {
   step('Layer 2: openclaw (gateway)');
 
   if (flags.dryRun) {
-    info(`[dry-run] Would run: ${process.platform === 'linux' ? 'sudo ' : ''}npm install -g openclaw`);
+    info('[dry-run] Would run: npm install -g openclaw');
     return;
   }
 
@@ -242,9 +221,19 @@ async function installGateway(flags) {
   }
 
   info('Installing openclaw gateway globally...');
-  // Linux typically needs sudo for npm -g; macOS with Homebrew node doesn't
-  const npmGlobal = process.platform === 'linux' ? 'sudo npm install -g openclaw' : 'npm install -g openclaw';
-  run(npmGlobal);
+  try {
+    run('npm install -g openclaw');
+  } catch (err) {
+    if (err.message && err.message.includes('EACCES')) {
+      fail('Permission denied installing global npm package.');
+      info('Fix with one of:');
+      info('  1. Use nvm (https://github.com/nvm-sh/nvm) — recommended');
+      info('  2. Fix npm permissions: https://docs.npmjs.com/resolving-eacces-permissions-errors');
+      info('  3. Run manually: sudo npm install -g openclaw');
+      process.exit(1);
+    }
+    throw err;
+  }
 
   // Check if gateway launchd/systemd service exists
   if (s.os === 'macos') {
@@ -277,7 +266,7 @@ async function installMesh(flags) {
   }
 
   if (flags.dryRun) {
-    info(`[dry-run] Would run: npx openclaw-mesh (Tailscale IP: ${s.tailscaleIp})`);
+    info(`[dry-run] Would run: npx openclaw-mesh-harness (Tailscale IP: ${s.tailscaleIp})`);
     return;
   }
 
@@ -288,7 +277,7 @@ async function installMesh(flags) {
 
   info(`Tailscale connected: ${s.tailscaleIp}`);
   info('Deploying mesh network (NATS, agent, shared folder, health/repair)...');
-  run('npx openclaw-mesh', { canFail: true });
+  run('npx openclaw-mesh-harness', { canFail: true });
   ok('openclaw-mesh installed');
 }
 
@@ -296,6 +285,7 @@ async function installMesh(flags) {
 
 async function main() {
   const args = process.argv.slice(2);
+  const pkg = require('../package.json');
   const flags = {
     all: args.includes('--all'),
     nodeOnly: args.includes('--node-only'),
@@ -305,7 +295,13 @@ async function main() {
     update: args.includes('--update'),
     status: args.includes('--status'),
     help: args.includes('--help') || args.includes('-h'),
+    version: args.includes('--version') || args.includes('-v'),
   };
+
+  if (flags.version) {
+    log(pkg.version);
+    return;
+  }
 
   if (flags.help) {
     log(BANNER);
@@ -319,6 +315,7 @@ async function main() {
     log('  --update        Refresh existing install');
     log('  --dry-run       Show what would happen');
     log('  --status        Check what\'s installed');
+    log('  -v, --version   Show version');
     log('  -h, --help      Show this help');
     return;
   }
